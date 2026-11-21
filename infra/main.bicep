@@ -33,12 +33,6 @@ param adoOrganization string = 'azure-mvp'
 @description('Azure DevOps 프로젝트명')
 param adoProject string = 'ZBTaskManager'
 
-@description('Azure OpenAI 리소스 이름 (기존 리소스 참조)')
-param openAIResourceName string = 'zb-taskman'
-
-@description('Azure OpenAI 배포 이름')
-param openAIDeploymentName string = 'gpt-4o'
-
 @description('리소스 태그')
 param tags object = {
   Project: 'ZBTaskManager'
@@ -58,11 +52,6 @@ var logicAppName = '${namePrefix}-logic-${environment}'
 var appServicePlanName = '${namePrefix}-asp-${environment}'
 var appInsightsName = '${namePrefix}-appi-${environment}'
 var keyVaultName = 'kv-${namePrefix}-${environment}'
-
-// API Connection 이름
-var gmailConnectionName = 'gmail-${environment}'
-var teamsConnectionName = 'teams-${environment}'
-var adoConnectionName = 'visualstudioteamservices-${environment}'
 
 // ============================================================================
 // 📦 모듈 배포
@@ -91,21 +80,7 @@ module logicApp 'modules/logic-app.bicep' = {
     storageAccountKey: storage.outputs.storageAccountKey
     adoOrganization: adoOrganization
     adoProject: adoProject
-    openAIEndpoint: 'https://${openAIResourceName}.cognitiveservices.azure.com/'
-    openAIDeploymentName: openAIDeploymentName
     keyVaultName: keyVaultName
-  }
-}
-
-// API Connections (Gmail, Teams, Azure DevOps)
-module apiConnections 'modules/api-connections.bicep' = {
-  name: 'apiconnections-deployment'
-  params: {
-    location: location
-    tags: tags
-    gmailConnectionName: gmailConnectionName
-    teamsConnectionName: teamsConnectionName
-    adoConnectionName: adoConnectionName
   }
 }
 
@@ -149,18 +124,6 @@ output logicAppPrincipalId string = logicApp.outputs.logicAppPrincipalId
 
 @description('Storage Account 이름')
 output storageAccountName string = storage.outputs.storageAccountName
-
-@description('Gmail Connection Runtime URL (배포 후 Azure Portal에서 확인)')
-output gmailConnectionName string = apiConnections.outputs.gmailConnectionName
-
-@description('Teams Connection Runtime URL (배포 후 Azure Portal에서 확인)')
-output teamsConnectionName string = apiConnections.outputs.teamsConnectionName
-
-@description('ADO Connection Runtime URL (배포 후 Azure Portal에서 확인)')
-output adoConnectionName string = apiConnections.outputs.adoConnectionName
-
-@description('Azure OpenAI Endpoint')
-output openAIEndpoint string = 'https://${openAIResourceName}.cognitiveservices.azure.com/'
 
 @description('Key Vault 이름')
 output keyVaultName string = keyVault.outputs.keyVaultName

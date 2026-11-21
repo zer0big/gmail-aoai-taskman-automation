@@ -41,7 +41,7 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
-    enablePurgeProtection: false  // 개발 환경에서는 비활성화
+    enablePurgeProtection: true  // 삭제된 비밀이 보존되도록 보호 (되돌릴 수 없는 설정)
     
     // ────────────────────────────────────────────
     // 🌐 네트워크 설정

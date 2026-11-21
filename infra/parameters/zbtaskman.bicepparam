@@ -45,12 +45,8 @@ param adoOrganization = 'azure-mvp'
 param adoProject = 'ZBTaskManager'
 
 // ============================================================================
-// 🤖 Azure OpenAI 설정 (기존 리소스 참조)
+// 🤖 Azure OpenAI 설정 (단순 배포에서는 사용하지 않음)
 // ============================================================================
-// 📌 rg-zb-taskman에 이미 존재하는 Azure OpenAI 리소스 사용
-
-param openAIResourceName = 'zb-taskman'
-param openAIDeploymentName = 'gpt-4o'
 
 // ============================================================================
 // 🏷️ 리소스 태그

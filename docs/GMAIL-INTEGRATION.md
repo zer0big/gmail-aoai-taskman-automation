@@ -1,6 +1,6 @@
 # Gmail 연동 가이드
 
-> **상태**: ✅ **운영 중** (2026-01-31) | E2E 테스트 성공
+> **상태 (2026-11-21)**: 전환 전 Gmail 실물 E2E(Issue #894)와 최종 워크플로의 합성 E2E(Issue #898)는 확인했습니다. 최종 전환 후 Gmail 자동 수신 경로는 별도 확인이 필요합니다.
 
 ---
 
@@ -14,12 +14,46 @@
 | **Gmail 레이블** | Email2ADO → Email2ADO/Processed |
 | **HTTP Trigger** | HTTP_Trigger |
 | **Logic App** | email2ado-logic-prod |
-| **워크플로우** | Email2ADO-HTTP |
-| **스크립트 버전** | v1.5.0 (발신자 + 제목 필터 확장 + 중복 생성 방지) |
+| **운영 워크플로** | Email2ADO-HTTP-Final-20261121 (이전 Email2ADO-HTTP와 중간 교체본은 비활성화) |
+| **저장소 스크립트 버전** | v1.6.1 (실패 재시도, 자동 읽음 처리 제거, 민감한 로그 마스킹; 원격 코드 완전 일치 여부는 미확인) |
 | **제외 도메인** | linkedin.com, e.linkedin.com, linkedin.mktgcenter.com |
 | **제외 발신자** | no-reply@appmail.pluralsight.com, MSSecurity-noreply@microsoft.com, pgievent@microsoft.com, no-reply@cncf.io, replyto@email.microsoft.com, email@email.microsoft.com, no-reply@linuxfoundation.org, noreply@microsoft.com, m365dev@microsoft.com |
 | **제외 제목 키워드** | [광고], Your weekly PIM digest, CONGRATULATIONS |
 | **중복 방지** | Gmail 메시지 ID 기반 (7일 보관) |
+
+> Gmail에 메일이 도착한 사실만으로 Work Item/Teams 알림의 성공이 보장되지는 않습니다. 최신 코드 배포 여부, 5분 트리거 실행 상태, Logic App 실행 결과를 확인해야 합니다.
+
+## 메일을 빠르게 확인하는 사용자 흐름
+
+### 실제 자동화 흐름
+
+1. Gmail에 메일이 도착하면 Gmail 필터가 `Microsoft OR MVP` 조건에 맞는 메일에 `Email2ADO` 라벨을 붙입니다.
+2. Apps Script의 `processNewEmails` 시간 기반 트리거가 **5분 간격**으로 라벨 메일을 확인합니다. 한 번에 최대 10개 대화를 처리합니다.
+3. 제외 조건에 해당하지 않는 메일은 HTTP Trigger를 거쳐 Logic App으로 전달되고, **AI 분석 없이** Azure DevOps Issue 생성 및 Teams 채널 알림을 시도합니다.
+4. 전송이 성공하면 원본 메일의 `Email2ADO` 라벨은 `Email2ADO/Processed`로 바뀝니다. 현재 저장소 코드 기준으로는 읽음 상태를 자동 변경하지 않습니다.
+5. 처리 실패가 있으면 `Email2ADO` 라벨을 유지해 다음 트리거 실행에서 재시도합니다. 실행 이력과 Logic App 결과를 확인해야 실제 성공 여부를 알 수 있습니다.
+
+**즉시성 한계:** Gmail 수신부터 Apps Script가 확인하기까지 최대 약 5분의 대기 시간이 있으며, Google 트리거 지연·처리 시간·오류에 따라 더 늦어질 수 있습니다. 이 흐름은 실시간 푸시가 아닙니다.
+
+### 사용자가 메일 원문을 바로 확인하는 방법
+
+- 가장 확실한 방법은 Gmail 받은편지함에서 새 메일을 확인하는 것입니다. 필터가 받은편지함 건너뛰기(보관)를 설정했다면 `label:Email2ADO` 또는 `label:Email2ADO/Processed`로 검색합니다.
+- Gmail 모바일 앱에서 **설정 → 계정 → 알림 → 모든 새 메일**을 켜면 자동화와 별개로 Gmail 수신 알림을 받을 수 있습니다.
+- 라벨별 알림을 쓰려면 Gmail 앱의 **설정 → 계정 → 라벨 관리 → Email2ADO**에서 메일 동기화를 켜고 라벨 알림을 설정합니다. 기기의 Gmail 알림 권한과 백그라운드 동기화도 허용해야 합니다.
+- PC에서는 Gmail **설정 → 모든 설정 보기 → 일반 → 데스크톱 알림**을 켜고 브라우저 알림 권한을 허용할 수 있습니다.
+- Teams 알림은 Logic App 처리가 성공한 경우에만 기대할 수 있습니다. Gmail 수신 알림을 대체하는 보장된 실시간 경보로 간주하지 마세요.
+
+### 매일 확인할 곳
+
+| 확인 목적 | 위치 |
+|---|---|
+| 원문 메일 | Gmail 받은편지함 또는 `label:Email2ADO` 검색 |
+| 자동 처리된 메일 | `label:Email2ADO/Processed` 검색 |
+| 실패/재시도 대기 메일 | `label:Email2ADO`가 계속 남아 있는지 확인 |
+| Apps Script 트리거 오류 | Apps Script 프로젝트 → **실행** → `processNewEmails` 실행 기록 |
+| Work Item/Teams 단계 결과 | Azure Portal의 Logic App `Email2ADO-HTTP-Final-20261121` 실행 기록 및 Teams 알림 채널 |
+
+새 메일을 중요 업무 메일로 취급해야 한다면 Gmail 필터를 발신자·제목 기준으로 더 좁히고, Gmail의 별도 중요 라벨/알림을 설정하세요. 현재 `Microsoft OR MVP` 조건은 폭넓은 키워드 필터이며, 모든 중요 메일을 포착하거나 광고를 완벽하게 제외하지 않습니다.
 
 ---
 
@@ -39,7 +73,7 @@
 
 ## 1. 아키텍처
 
-### 현재 운영 아키텍처 (v2.4.0)
+### 현재 운영 아키텍처 (2026-11-21)
 
 ```
 ┌─────────────┐     ┌──────────────────────┐     ┌────────────────────┐
@@ -51,15 +85,15 @@
                                                     HTTP POST
                                                            │
 ┌──────────────────────────────────────────────────────────▼──────────┐
-│                      Email2ADO-HTTP (Logic App Standard)            │
+│             Email2ADO-HTTP-Final-20261121 (Logic App Standard)     │
 ├─────────────────────────────────────────────────────────────────────┤
-│  HTTP_Trigger → 중복체크 → AI분석 → Work Item 생성 → Teams 알림    │
+│  HTTP_Trigger → 중복체크 → ADO Issue(MSI) → Teams → 완료 기록     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 왜 이 아키텍처인가?
 
-| 항목 | Email2ADO-Gmail (사용 불가) | Email2ADO-HTTP (현재 사용) |
+| 항목 | Email2ADO-Gmail (사용 불가) | Email2ADO-HTTP-Final-20261121 (현재 사용) |
 |------|---------------------------|---------------------------|
 | 트리거 | Gmail V1 커넥터 | HTTP Trigger + Apps Script |
 | 상태 | ❌ Unhealthy | ✅ Healthy |
@@ -150,7 +184,7 @@ function setUrlOnce() {
 
 `checkWebhookUrl` 함수 실행 → View > Logs에서 확인:
 ```
-✅ Webhook URL 설정됨: https://email2ado-logic-prod.azurewebsites...[MASKED]
+✅ Webhook URL 설정됨 (값은 출력하지 않음)
 ```
 
 ### 3.4 트리거 설정
@@ -180,12 +214,12 @@ function setUrlOnce() {
 Azure Portal에서 URL 확인:
 
 1. **Azure Portal** > **Logic App** (`email2ado-logic-prod`)
-2. **Workflows** > **Email2ADO-HTTP** > **Overview**
+2. **Workflows** > **Email2ADO-HTTP-Final-20261121** > **Overview**
 3. **Workflow URL** 복사
 
 URL 형식:
 ```
-https://email2ado-logic-prod.azurewebsites.net/api/Email2ADO-HTTP/triggers/HTTP_Trigger/invoke?api-version=2022-05-01&sp=%2Ftriggers%2FHTTP_Trigger%2Frun&sv=1.0&sig=<SAS_SIGNATURE>
+https://<logic-app-host>/api/<final-workflow>/triggers/HTTP_Trigger/invoke?...&sig=<REDACTED>
 ```
 
 > ⚠️ **보안**: SAS 서명(`sig=...`)은 절대 코드나 문서에 노출하지 마세요. Script Properties에만 저장합니다.

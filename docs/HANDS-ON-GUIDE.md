@@ -1,5 +1,7 @@
 # 📘 Email2ADO 구축 핸즈온 가이드
 
+> **이 문서는 2026-01-31 AI·PAT 구성의 과거 실습 기록입니다. 현재 운영 경로는 AI/PAT 없이 관리 ID로 ADO Issue를 만들며 최종 워크플로만 활성화되어 있습니다. 아래 명령·URL·ZIP 배포를 현 운영 환경에 실행하지 마세요. 현재 상태와 안전한 변경 주의사항은 [README](../README.md) 및 [배포 가이드](DEPLOY.md)를 먼저 확인하세요.**
+
 > **Gmail → Azure OpenAI → Azure DevOps Work Item 자동 생성 시스템**  
 > 초보 Azure 클라우드 엔지니어를 위한 Step-by-Step 구축 절차서
 

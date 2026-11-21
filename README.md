@@ -1,8 +1,14 @@
 # 📧 Email2ADO - Gmail 기반 이메일 자동화 시스템
 
-> **한 줄 요약**: Gmail 메일 수신 → AI 분석(GPT-4o) → Azure DevOps Work Item 자동 생성 → Teams 알림
+> **한 줄 요약**: Gmail 필터 → Apps Script(5분 간격) → Logic App HTTP → Azure DevOps Issue(관리 ID) → Teams Power Automate 알림
 
-**버전**: v2.8.0 | **최종 업데이트**: 2026-02-22 | **담당자**: 김영대 (your-email@example.com) | **상태**: ✅ 운영 중
+**최종 업데이트**: 2026-11-21 | **Apps Script 저장소 코드**: v1.6.1 | **상태**: 합성 HTTP 테스트 Issue #893, 실제 Gmail 필터→스크립트→ADO Issue #894→Teams 카드 게시 작업 검증
+
+> Gmail 실물 E2E(2026-11-21): 본인에게 보낸 식별 가능한 테스트 메일 1건에 `Email2ADO` 라벨이 붙고, 11:15 시간 기반 실행 후 `Email2ADO/Processed`로 이동했습니다. Azure DevOps Issue #894의 유형/제목이 일치하며, 같은 시각 Power Automate 실행에서 Teams의 `Post card in a chat or channel` 작업이 성공했습니다. Teams 클라이언트 화면에 실제 표시되는지는 별도 확인이 필요합니다.
+
+> 현재 배포는 **AI 분석, ADO PAT, 관리형 Gmail/Teams/ADO API Connection을 사용하지 않습니다.** 운영 워크플로는 `Email2ADO-HTTP-Final-20261121`이며 기존 `Email2ADO-HTTP`와 중간 교체본은 비활성화되어 있습니다. 아래의 과거 Phase 이력은 운영 절차가 아닙니다. 기존 Logic App의 앱 설정을 Bicep으로 재배포하면 Teams 웹훅 설정이 덮어써질 수 있으므로 재배포 전에 설정 보존 방안을 확인하세요. 최종 전환 *이후* 실제 Gmail 자동 수신 경로는 별도 검증이 필요합니다.
+
+> Apps Script는 Gmail을 실시간 감시하지 않고 5분 간격으로 확인합니다. 원문은 Gmail에서, 처리 결과는 Azure DevOps/Teams에서 확인하세요. 즉시 수신 알림은 Gmail 앱/브라우저 알림을 별도로 설정해야 합니다. 단계별 안내는 [docs/GMAIL-INTEGRATION.md](docs/GMAIL-INTEGRATION.md)를 참조하세요.
 
 ---
 
@@ -26,27 +32,25 @@
 
 ```mermaid
 flowchart LR
-    A["📧 Gmail<br/>메일 수신"] --> B{"🔍 중복체크<br/>Table Storage"}
-    B -->|신규 메일| C["🤖 AI 분석<br/>GPT-4o (MSI)"]
+    A["📧 Gmail<br/>필터: Email2ADO"] --> P["⏱️ Apps Script<br/>5분 폴링"]
+    P -->|HTTP POST| B{"🔍 중복체크<br/>Table Storage"}
+    B -->|신규 메일| C["📝 Azure DevOps Issue<br/>관리 ID"]
     B -->|중복 메일| D["✅ 종료<br/>중복 처리 방지"]
-    C --> E["🔑 Key Vault<br/>PAT 조회"]
-    E --> F["📝 Work Item<br/>자동 생성"]
-    F --> G["💬 Teams<br/>Power Automate"]
+    C --> G["💬 Teams<br/>Power Automate"]
+    G --> E["📦 Table Storage<br/>완료 기록"]
     
     style A fill:#4285f4,color:#fff
-    style C fill:#10a37f,color:#fff
+    style C fill:#0078d4,color:#fff
     style E fill:#f4a100,color:#fff
-    style F fill:#0078d4,color:#fff
     style G fill:#6264a7,color:#fff
 ```
 
 ### 핵심 기능
 | 기능 | 설명 | 기술 |
 |------|------|------|
-| 📧 **이메일 트리거** | Gmail 새 메일 감지 (HTTP Trigger) | Logic App Standard |
+| 📧 **이메일 트리거** | Gmail 라벨 메일을 5분 간격으로 확인 (최대 10개 대화/회) | Apps Script → Logic App HTTP Trigger |
 | 🔍 **중복 방지** | Message ID 기반 중복 체크 | Azure Table Storage + MSI |
-| 🤖 **AI 분석** | 이메일 요약, 인사이트, 액션 아이템 추출 | Azure OpenAI GPT-4o + MSI |
-| 📝 **Work Item 생성** | Issue 자동 생성 | Azure DevOps REST API + Key Vault PAT |
+| 📝 **Work Item 생성** | 제목/본문 기반 Issue 생성 (AI 요약 없음) | Azure DevOps REST API + 시스템 할당 관리 ID |
 | 💬 **Teams 알림** | 채널 알림 (Adaptive Card) | Power Automate Workflow |
 
 ---
@@ -67,8 +71,8 @@ Email2ADO/
 │
 ├── 📁 src/                         # 소스 코드
 │   └── Email2ADO-Workflow/         # Logic App Standard 워크플로우
-│       ├── Email2ADO-HTTP/         # ✅ HTTP Trigger 워크플로우 (운영)
-│       │   └── workflow.json       # 핵심 워크플로우 정의
+│       ├── Email2ADO-HTTP/         # HTTP Trigger 정의 원본 (운영 워크플로 이름과 다름)
+│       │   └── workflow.json       # 최종 워크플로에 복사한 정의
 │       ├── Email2ADO-Gmail/        # ⚠️ Gmail Trigger (V1 제한)
 │       │   └── workflow.json       
 │       ├── connections.json        # API Connection 설정
@@ -107,20 +111,17 @@ Email2ADO/
 | Resource Group | `rg-zb-taskman` | 리소스 그룹 | - |
 | Logic App Standard | `email2ado-logic-prod` | 워크플로우 실행 | **MSI** |
 | Storage Account | `<your-storage-account-name>` | Table Storage (중복 방지) | **MSI** |
-| Azure OpenAI | `<your-openai-resource>` | GPT-4o AI 분석 | **MSI** |
-| Key Vault | `kv-zbtask-prod` | ADO PAT 보안 저장 | **MSI** |
-| App Registration | `Email2ADO-HTTP-Auth` | Easy Auth 인증 | Entra ID |
-| API Connection | `gmail-prod` | Gmail 연결 | OAuth 2.0 |
-| API Connection | `teams-prod` | Teams 연결 | OAuth 2.0 |
-| API Connection | `visualstudioteamservices-prod` | ADO 연결 | OAuth 2.0 |
+| Apps Script | `Email2ADO-Trigger` | Gmail 라벨 폴링·최종 워크플로 호출 | Script Properties의 비공개 콜백 |
+| Teams Power Automate | `Email2ADO-Notification-Rotated-Final-20261121` | 채널 카드 전송 | 비공개 앱 설정 |
+
+> 이전 OpenAI·PAT·API Connection 리소스가 환경에 남아 있더라도 **현 운영 경로에서 사용한다는 의미는 아닙니다.**
 
 ### RBAC 역할 할당
 
 | Principal | Role | Scope |
 |-----------|------|-------|
 | email2ado-logic-prod (MSI) | Storage Table Data Contributor | Storage Account |
-| email2ado-logic-prod (MSI) | Cognitive Services OpenAI User | Azure OpenAI |
-| email2ado-logic-prod (MSI) | Key Vault Secrets User | Key Vault |
+| email2ado-logic-prod (MSI) | Azure DevOps 프로젝트 작업 항목 생성 권한 | Azure DevOps |
 
 ---
 
@@ -138,43 +139,9 @@ az login
 az account set --subscription "YOUR_SUBSCRIPTION_ID"
 ```
 
-### 신규 환경 배포 (전체)
+### 신규 환경 배포 및 기존 운영 인스턴스 변경
 
-```powershell
-# 1. 저장소 클론
-git clone https://dev.azure.com/azure-mvp/ZBTaskManager/_git/ZBTaskManager
-cd ZBTaskManager
-
-# 2. Bicep 배포 (전체 인프라)
-cd infra
-az deployment group create `
-  --resource-group rg-zb-taskman `
-  --template-file main.bicep `
-  --parameters parameters/zbtaskman.bicepparam
-
-# 3. Key Vault에 ADO PAT 저장
-az keyvault secret set `
-  --vault-name kv-zbtask-prod `
-  --name ado-pat `
-  --value "YOUR_ADO_PAT_HERE"
-
-# 4. API Connection OAuth 인증 (Azure Portal에서)
-# - gmail-prod: Gmail 계정 인증
-# - teams-prod: Teams 계정 인증
-# - visualstudioteamservices-prod: ADO 계정 인증
-
-# 5. 워크플로우 배포
-cd ../src/Email2ADO-Workflow
-Compress-Archive -Path "./*" -DestinationPath "./deploy.zip" -Force
-az functionapp deployment source config-zip `
-  --name email2ado-logic-prod `
-  --resource-group rg-zb-taskman `
-  --src "./deploy.zip"
-
-# 6. 워크플로우 상태 확인
-az rest --method GET `
-  --uri "https://management.azure.com/subscriptions/{subId}/resourceGroups/rg-zb-taskman/providers/Microsoft.Web/sites/email2ado-logic-prod/workflows?api-version=2023-01-01"
-```
+신규 환경은 [배포 가이드](docs/DEPLOY.md)의 인프라·워크플로 분리 절차를 확인하세요. **현재 운영 인스턴스에는 전체 Bicep 재배포나 전체 프로젝트 ZIP 게시를 실행하지 마세요.** 로컬 폴더의 워크플로 이름은 운영 중인 최종 이름과 다르므로, 운영 정의와 공유 앱 설정을 비교하고 대상 워크플로만 갱신해야 합니다. 서명된 콜백 값은 Git·명령 출력·채팅에 기록하지 않습니다.
 
 ### 로컬 개발 환경
 
@@ -183,9 +150,7 @@ az rest --method GET `
 cd src/Email2ADO-Workflow
 cp local.settings.template.json local.settings.json
 
-# 2. local.settings.json 편집 (값 채우기)
-# - AZURE_OPENAI_ENDPOINT
-# - ADO_PAT (로컬 테스트용)
+# 2. local.settings.json 편집 (실사용 설정만, 비밀 값은 저장소에 커밋 금지)
 # - STORAGE_ACCOUNT_NAME
 
 # 3. 로컬 실행
@@ -204,18 +169,15 @@ func start
 ├─────────────────────────────────────────────────────────────────────┤
 │                                                                      │
 │   [Gmail] ──Filter──▶ [Apps Script] ──SAS──▶ [HTTP Trigger]        │
-│                        (5분 폴링)     (sig=...)                      │
+│                        (5분 폴링; 최대 10개/회) (sig=...)          │
 │                                                                      │
 │   ⚠️ Easy Auth: 비활성화 (Apps Script 호출 허용)                     │
 │                                                                      │
 │   [Logic App MSI] ──RBAC──▶ [Table Storage]                         │
 │                              (Storage Table Data Contributor)        │
 │                                                                      │
-│   [Logic App MSI] ──RBAC──▶ [Azure OpenAI]                          │
-│                              (Cognitive Services OpenAI User)        │
-│                                                                      │
-│   [Logic App MSI] ──RBAC──▶ [Key Vault] ──▶ [ADO PAT]              │
-│                              (Key Vault Secrets User)                │
+│   [Logic App MSI] ──권한──▶ [Azure DevOps Issue]                    │
+│   [Logic App] ──비공개 앱 설정──▶ [Teams Power Automate]           │
 │                                                                      │
 └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -224,10 +186,9 @@ func start
 
 | 항목 | 저장 위치 | 접근 방식 |
 |------|----------|----------|
-| ADO PAT | Key Vault (ado-pat) | MSI 런타임 조회 |
-| Gmail OAuth | API Connection | 자동 토큰 갱신 |
-| Teams OAuth | API Connection | 자동 토큰 갱신 |
-| OpenAI 인증 | MSI | API Key 불필요 |
+| Logic App 콜백 | Apps Script의 `WEBHOOK_URL` | 접근 권한 제한·로그 출력 금지 |
+| Teams 알림 URL | Logic App의 `TEAMS_WORKFLOW_URL` | 앱 설정으로만 전달·로그 출력 금지 |
+| Azure DevOps | 시스템 할당 관리 ID | PAT 대신 프로젝트 권한 부여 |
 
 ---
 
@@ -266,7 +227,7 @@ func start
 |------|-----|
 | ADO 프로젝트 | https://dev.azure.com/azure-mvp/ZBTaskManager |
 | Work Items | https://dev.azure.com/azure-mvp/ZBTaskManager/_workitems |
-| Git 저장소 | https://dev.azure.com/azure-mvp/ZBTaskManager/_git/ZBTaskManager |
+| Git 저장소 | https://github.com/zer0big/gmail-aoai-taskman-automation |
 | Epic | https://dev.azure.com/azure-mvp/ZBTaskManager/_workitems/edit/204 |
 
 ---
@@ -284,6 +245,8 @@ func start
 
 | 버전 | 날짜 | 변경 내용 |
 |------|------|----------|
+| **v2.9.1** | 2026-11-21 | 최종 HTTP 워크플로로 콜백 이전·이전 경로 차단·Teams 플로 정리 (합성 E2E 확인; 전환 후 Gmail 자동 수신은 미확인) |
+| **v2.9.0** | 2026-11-21 | 수신 확인 흐름/5분 지연 한계 문서화, 실패 재시도 및 원격 동기화 확인 필요 명시 (v1.6.0) |
 | **v2.8.0** | 2026-02-22 | PIM digest + 중복 방지 + 필터 확장 (v1.5.0) |
 | v2.7.0 | 2026-02-16 | 발신자 4건 추가, 제목 키워드 제외 필터 (v1.4.0) |
 | v2.6.0 | 2026-02-16 | 발신자 주소 제외 필터 (v1.3.0), 제외 목록 관리 문서 추가 |

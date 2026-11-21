@@ -4,26 +4,18 @@
 
 이 문서는 Gmail 기반 이메일 자동화 시스템의 아키텍처를 **Azure Well-Architected Framework (WAF)** 5대 원칙에 맞춰 설계한 내용을 설명합니다.
 
+> **운영 경로 (2026-11-21):** Gmail 필터 → Apps Script → `Email2ADO-HTTP-Final-20261121` → Table Storage 중복 확인 → 관리 ID로 Azure DevOps Issue 생성 → Teams Power Automate 알림 → 처리 완료 기록. AI·ADO PAT·관리형 API Connection은 이 경로에서 사용하지 않습니다. 이 문서 아래의 OpenAI·PAT·커넥터 설계 내용은 이전 구성의 기록으로만 참고하세요.
+
 ## 🏗️ 시스템 아키텍처
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        Email2ADO 자동화 시스템                            │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  ┌──────────┐    ┌────────────────────┐    ┌────────────────────┐      │
-│  │  Gmail   │───▶│  Logic App Standard │───▶│  Azure DevOps     │      │
-│  │  INBOX   │    │  (Stateful Flow)    │    │  Work Items       │      │
-│  └──────────┘    └────────────────────┘    └────────────────────┘      │
-│                           │                                              │
-│         ┌────────────────┼────────────────┐                             │
-│         ▼                ▼                ▼                             │
-│  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐                     │
-│  │ Table Storage│ │ Azure OpenAI │ │ MS Teams     │                     │
-│  │ (중복 체크)   │ │ GPT-4o       │ │ 알림 채널    │                     │
-│  └──────────────┘ └──────────────┘ └──────────────┘                     │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  Gmail["Gmail 필터·라벨"] --> Apps["Apps Script: 5분 폴링"]
+  Apps -->|비공개 서명 HTTP POST| Logic["최종 Logic App HTTP 워크플로"]
+  Logic -->|중복 조회| Table["Table Storage"]
+  Logic -->|신규: 관리 ID| ADO["Azure DevOps Issue"]
+  ADO --> Teams["Teams Power Automate 카드"]
+  Teams -->|성공 후 완료 기록| Table
 ```
 
 ## 🎯 Azure Well-Architected Framework 적용
@@ -38,8 +30,8 @@
 |------|----------|------|
 | **Retry Policy** | 모든 HTTP 액션에 Exponential Backoff 적용 | `workflow.json` |
 | **중복 처리 방지** | Table Storage 기반 Message ID 중복 체크 | `Scope_Duplicate_Check` |
-| **Graceful Degradation** | 일부 실패 시에도 핵심 기능 유지 | `runAfter: ["Succeeded", "Failed", "Skipped"]` |
-| **상태 추적** | Processing → Completed/Failed 상태 관리 | `Update_TableStorage_Status_*` |
+| **재시도 대기** | 전송 실패 시 Gmail 원본 라벨 유지 | `processNewEmails()` |
+| **완료 기록** | Teams 전송 성공 후 Table Storage에 Completed 기록 | `Insert_MessageId_To_TableStorage` |
 
 #### Retry Policy 설정
 
@@ -57,9 +49,11 @@
 
 ### 2️⃣ Security (보안)
 
-> **목표**: 데이터와 시스템을 위협으로부터 보호
+> **목표**: 데이터와 시스템을 위협으로부터 보호. 아래 표에서 '이전 설계'는 현 운영 경로에 적용되지 않습니다.
 
-#### 보안 점수: 9/10 (v2.4.0 기준)
+#### 보안 설계 참고
+
+아래 표는 저장소 설계 기준이며, 현재 Azure 리소스 설정을 실시간 검증한 결과가 아닙니다. HTTP Trigger는 Apps Script 호출을 위해 SAS 서명을 사용하며 Easy Auth는 비활성화된 설계입니다. SAS URL은 비밀로 관리해야 합니다.
 
 #### 적용 사항
 
@@ -67,12 +61,11 @@
 |------|----------|------|
 | **Managed Identity** | Logic App MSI로 Azure 리소스 접근 | `logic-app.bicep` |
 | **Key Vault** | ADO PAT 등 민감 정보 보안 저장 | `key-vault.bicep` |
-| **Key Vault 런타임 조회** | 워크플로우 실행 시 MSI로 Key Vault에서 PAT 조회 | `workflow.json` |
-| **Easy Auth** | HTTP Trigger에 Microsoft Entra ID 인증 적용 | Azure Portal |
+| **Key Vault 런타임 조회 (이전 설계)** | 현 운영 경로에서는 ADO PAT 조회 없음 | 과거 구성 |
+| **HTTP Trigger 인증** | Logic App callback URL의 SAS 서명 | Script Properties |
 | **secureData** | 민감 입출력 데이터 로그 마스킹 | `workflow.json` |
 | **HTTPS 전용** | 모든 통신 TLS 1.2+ 강제 | `storage.bicep` |
-| **OAuth 2.0** | Gmail, Teams, ADO 커넥터 OAuth 인증 | `api-connections.bicep` |
-| **V1 Connection + MSI** | API Connection에 Logic App MSI로 접근 (Contributor 역할) | `api-connections.bicep` |
+| **OAuth 2.0 커넥터 (이전 설계)** | 현 운영 경로에서는 API Connection 미사용 | 과거 구성 |
 
 #### MSI 인증 예시
 
@@ -94,7 +87,7 @@
 | 항목 | 구현 내용 | 예상 효과 |
 |------|----------|----------|
 | **WS1 Plan** | Workflow Standard 1 (최소 사양) | 월 ~$150 |
-| **중복 체크** | 불필요한 AI 호출/Work Item 생성 방지 | AI 비용 절감 |
+| **중복 체크** | 불필요한 중복 Issue·Teams 전송 방지 | 호출량 감소 |
 | **Standard LRS** | 개발 환경 스토리지 복제 최소화 | 스토리지 비용 절감 |
 | **태그 기반 비용 추적** | CostCenter 태그 적용 | 비용 가시성 확보 |
 
@@ -134,30 +127,25 @@ Scope_Notification           Scope_Error_Handler
 |------|----------|------|
 | **Stateful 워크플로우** | 장시간 실행 지원, 상태 지속 | 안정성 |
 | **Chunked Transfer** | 대용량 데이터 스트리밍 처리 | 메모리 효율 |
-| **5분 폴링** | Apps Script Gmail 모니터링 간격 | 적시성 vs 비용 균형 |
+| **5분 폴링** | Apps Script가 `Email2ADO` 라벨 확인; 회당 최대 10개 대화 | 실시간이 아니며 트리거 지연 가능 |
 | **Null 안전 처리** | `coalesce()` 함수로 null 방지 | 런타임 오류 감소 |
 
-## 📊 워크플로우 상세 설계
+## 📊 워크플로우 상세 설계 (현 운영)
 
 ### 처리 흐름
 
 ```
-1. Gmail 새 메일 도착
-2. 변수 초기화 (null 안전 처리)
-3. 중복 체크 (Table Storage 조회)
+1. Gmail에 메일 도착 후 필터가 `Email2ADO` 라벨 적용
+2. Apps Script 시간 기반 트리거가 5분 간격으로 최대 10개 대화를 조회
+3. Apps Script가 제외/중복 여부를 확인한 후 HTTP POST
+4. Logic App 변수 초기화 및 중복 체크 (Table Storage 조회)
    - 중복: 로그 후 정상 종료
    - 신규: 계속 진행
-4. 메일 ID 등록 (Status: Processing)
-5. AI 분석 (Azure OpenAI GPT-4o)
-6. ADO Work Item 생성
-7. Work Item 필드 업데이트 (AssignedTo, Tags)
-8. 처리 완료 상태 업데이트 (Status: Completed)
-9. Teams 알림 전송
-10. [에러 시] 에러 핸들러 실행
-    - 에러 로깅
-    - 상태 업데이트 (Status: Failed)
-    - 에러 알림 전송
-    - 워크플로우 실패 종료
+5. 관리 ID로 Azure DevOps Issue 생성
+6. Teams Power Automate로 카드 전달
+7. Table Storage에 완료 상태(Completed) 기록
+8. Apps Script 요청 성공 시 완료 라벨을 적용; 실패 시 `Email2ADO` 라벨 유지 및 다음 폴링에서 재시도
+9. [에러 시] 워크플로 오류 응답(HTTP 500)을 확인하고 다음 폴링에서 재시도
 ```
 
 ### Table Storage 스키마
@@ -171,11 +159,11 @@ Scope_Notification           Scope_Error_Handler
 | ReceivedTimeKST | string | 수신 시간 (KST) |
 | ProcessedTime | datetime | 처리 시간 (UTC) |
 | Source | string | `Gmail` (고정값) |
-| Status | string | `Processing`, `Completed`, `Failed` |
+| Status | string | `Completed` (성공 시 기록) |
 | WorkItemId | int | 생성된 ADO Work Item ID |
-| ErrorMessage | string | 에러 메시지 (실패 시) |
+| ErrorMessage | string | 현 정의에서는 사용하지 않음 |
 
-## 🔐 보안 고려사항
+## 🔐 보안 고려사항 (아래의 OAuth·PAT 상세는 과거 설계 기록)
 
 ### 인증 흐름
 
@@ -197,7 +185,7 @@ Scope_Notification           Scope_Error_Handler
 └─────────────┘     └─────────────┘     └─────────────┘
 ```
 
-### Easy Auth (v2.3.0 → v2.4.0 비활성화)
+### HTTP Trigger 인증 (Easy Auth 비활성화 설계)
 
 > ⚠️ **v2.4.0**: Google Apps Script에서 HTTP 호출을 허용하기 위해 Easy Auth를 **비활성화**했습니다.
 > URL의 SAS 서명(`sig` 파라미터)으로 보안을 유지합니다.
@@ -211,13 +199,13 @@ az webapp auth show --name email2ado-logic-prod --resource-group rg-zb-taskman -
 **현재 인증 방식**:
 ```
 ┌─────────────┐     SAS 서명 (sig=...)    ┌─────────────────┐
-│  Apps Script │──────────────────▶│  Email2ADO-HTTP │
+│  Apps Script │──────────────────▶│  최종 HTTP 워크플로 │
 │  (External)  │                    │  Workflow       │
 └─────────────┘                    └─────────────────┘
 ```
 
 - **보안 위험**: SAS 서명 노출 시 URL 재생성 필요
-- **재생성 방법**: Logic App > Workflows > Email2ADO-HTTP > Overview > Regenerate URL
+- **교체 방법**: 기존 워크플로를 격리·비활성화하고 최종 워크플로의 새 서명 콜백을 Apps Script의 Script Properties에 비공개로 설정 (기존 서명 차단 확인 필요)
 
 ### Key Vault 런타임 조회 (v2.3.0+)
 
@@ -255,7 +243,7 @@ ADO PAT는 App Settings Key Vault Reference가 아닌, 워크플로우 실행 �
 | Storage Key | App Settings | 연결 문자열 | MSI 전환 권장 |
 | OAuth Tokens | API Connection | 자동 관리 | - |
 | OpenAI 인증 | MSI | Cognitive Services User | API Key 불필요 |
-| HTTP Trigger 인증 | SAS 서명 | URL sig= 파라미터 | v2.4.0 (비활성화) |
+| HTTP Trigger 인증 | SAS 서명 | Script Properties에 callback URL 보관 | Easy Auth 비활성화 설계 |
 
 ## 📚 참조 문서
 
@@ -265,6 +253,8 @@ ADO PAT는 App Settings Key Vault Reference가 아닌, 워크플로우 실행 �
 - [Gmail 커넥터](https://learn.microsoft.com/en-us/connectors/gmail/)
 
 ## 📝 변경 이력
+
+| 2.9.0 | 2026-11-21 | Gmail 수신/폴링/Teams 흐름과 실패 재시도 동작을 현행 저장소 기준으로 문서화 |
 
 | 버전 | 날짜 | 작성자 | 내용 |
 |------|------|--------|------|

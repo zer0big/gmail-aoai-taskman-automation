@@ -44,12 +44,6 @@ param adoOrganization string
 @description('Azure DevOps 프로젝트명')
 param adoProject string
 
-@description('Azure OpenAI Endpoint')
-param openAIEndpoint string
-
-@description('Azure OpenAI 배포 이름')
-param openAIDeploymentName string
-
 @description('Key Vault 이름 (ADO PAT 저장용)')
 param keyVaultName string = ''
 
@@ -75,7 +69,7 @@ resource appServicePlan 'Microsoft.Web/serverfarms@2023-12-01' = {
   properties: {
     perSiteScaling: false
     elasticScaleEnabled: true
-    maximumElasticWorkerCount: 20
+    maximumElasticWorkerCount: 1 // 비용 예측 가능성을 위해 단일 인스턴스로 제한
     isSpot: false
     reserved: false   // Windows
     targetWorkerCount: 0
@@ -188,16 +182,12 @@ resource logicApp 'Microsoft.Web/sites@2023-12-01' = {
           value: adoProject
         }
         {
-          name: 'AZURE_OPENAI_ENDPOINT'
-          value: openAIEndpoint
+          name: 'STORAGE_ACCOUNT_NAME'
+          value: storageAccountName
         }
         {
-          name: 'AZURE_OPENAI_DEPLOYMENT_NAME'
-          value: openAIDeploymentName
-        }
-        {
-          name: 'AZURE_OPENAI_API_VERSION'
-          value: '2024-08-01-preview'
+          name: 'KEY_VAULT_NAME'
+          value: keyVaultName
         }
         {
           name: 'TABLE_STORAGE_CONNECTION'

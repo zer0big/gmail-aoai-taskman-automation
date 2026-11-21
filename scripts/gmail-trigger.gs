@@ -4,9 +4,9 @@
  * ============================================================================
  * 
  * 목적: Gmail에서 새 이메일 수신 시 Email2ADO-HTTP Logic App 워크플로우 호출
- * 버전: 1.5.0
- * 수정일: 2026-02-22
- * 변경: PIM digest/CONGRATULATIONS 제목 필터 + 발신자 2건 추가 + 중복 생성 방지 로직
+ * 버전: 1.6.1
+ * 수정일: 2026-11-21
+ * 변경: 실패 시 재시도 유지, URL·응답 본문·예외 메시지 로그 노출 방지
  * 작성일: 2026-01-31
  * 
  * 📚 초기 설정 방법:
@@ -17,12 +17,13 @@
  * 5. processNewEmails 함수에 트리거 설정 (5분 간격 권장)
  * 
  * 🔐 보안:
- * - Webhook URL은 Script Properties에 암호화되어 저장됨
+ * - Webhook URL은 Script Properties에 저장됨 (접근 권한 제한 필요)
  * - 코드에 민감 정보 하드코딩 금지
  * 
  * 📌 주의사항:
  * - Gmail 레이블 "Email2ADO" 생성 필요
- * - 처리된 이메일은 "Email2ADO/Processed" 레이블로 이동
+ * - 성공 처리된 이메일만 "Email2ADO/Processed" 레이블로 이동
+ * - 전송 실패 이메일은 "Email2ADO" 레이블을 유지하여 다음 실행에서 재시도
  * ============================================================================
  */
 
@@ -76,6 +77,14 @@ const EXCLUDED_SUBJECT_KEYWORDS = [
   "Your weekly PIM digest",
   "CONGRATULATIONS"
 ];
+
+/**
+ * 광고성 메일 검토 목록 검색 조건 및 1회 조회 최대 스레드 수
+ * 검토 목록은 받은편지함과 보관된 프로모션 메일을 포함하며,
+ * 스팸함과 휴지통은 제외합니다.
+ */
+const PROMOTION_REVIEW_QUERY = "category:promotions -in:trash -in:spam";
+const PROMOTION_REVIEW_MAX_THREADS = 200;
 
 /**
  * 중복 처리 방지를 위한 Script Properties 키
@@ -144,17 +153,63 @@ function setWebhookUrl() {
  */
 function checkWebhookUrl() {
   try {
-    const url = getWebhookUrl();
-    const masked = url.substring(0, 50) + '...[MASKED]';
-    Logger.log(`✅ Webhook URL 설정됨: ${masked}`);
+    getWebhookUrl();
+    Logger.log('✅ Webhook URL 설정됨 (값은 출력하지 않음)');
   } catch (e) {
-    Logger.log(e.message);
+    Logger.log('❌ Webhook URL 미설정 또는 확인 실패');
   }
 }
 
 // ============================================================================
 // 📧 메인 함수
 // ============================================================================
+
+/**
+ * 광고성 메일 후보의 메타데이터만 실행 로그에 출력합니다.
+ * Gmail 메일이나 레이블을 변경하지 않으며, 본문은 읽지 않습니다.
+ * Apps Script 에디터에서 수동 실행 후 실행 로그를 확인하세요.
+ */
+function listPromotionalEmailCandidates() {
+  const threads = GmailApp.search(
+    PROMOTION_REVIEW_QUERY,
+    0,
+    PROMOTION_REVIEW_MAX_THREADS
+  );
+
+  Logger.log(`검색 조건: ${PROMOTION_REVIEW_QUERY}`);
+  Logger.log(`조회된 대화 수: ${threads.length}`);
+
+  if (threads.length === 0) {
+    Logger.log("검토할 프로모션 메일 후보가 없습니다.");
+    return;
+  }
+
+  threads.forEach((thread, index) => {
+    const messages = thread.getMessages();
+    const message = messages[0];
+
+    Logger.log(JSON.stringify({
+      number: index + 1,
+      receivedAt: Utilities.formatDate(
+        message.getDate(),
+        Session.getScriptTimeZone(),
+        "yyyy-MM-dd HH:mm:ss"
+      ),
+      from: message.getFrom(),
+      subject: message.getSubject(),
+      messagesInThread: messages.length
+    }));
+  });
+
+  if (threads.length === PROMOTION_REVIEW_MAX_THREADS) {
+    Logger.log(
+      `조회 상한 ${PROMOTION_REVIEW_MAX_THREADS}개에 도달했습니다. ` +
+      "결과가 더 있을 수 있으니 상한을 높여 다시 실행하세요."
+    );
+  }
+
+  Logger.log("읽기 전용 목록입니다. 메일 이동, 삭제, 스팸 신고는 하지 않았습니다.");
+}
 
 /**
  * 새 이메일 처리 (트리거로 실행)
@@ -192,6 +247,7 @@ function processNewEmails() {
     
     for (const thread of threads) {
       const messages = thread.getMessages();
+      let retryNeeded = false;
       
       for (const message of messages) {
         // 이미 읽은 메시지는 건너뛰기 (선택적)
@@ -222,17 +278,23 @@ function processNewEmails() {
           
           if (result.success) {
             Logger.log(`✅ 처리 성공: ${message.getSubject()}`);
-            message.markRead();
             markAsProcessed(message.getId());
           } else {
             Logger.log(`❌ 처리 실패: ${message.getSubject()} - ${result.error}`);
+            retryNeeded = true;
           }
         } catch (e) {
-          Logger.log(`❌ 예외 발생: ${message.getSubject()} - ${e.message}`);
+          Logger.log(`❌ 예외 발생: ${message.getSubject()} - 상세 내용 비공개`);
+          retryNeeded = true;
         }
       }
-      
-      // 처리 완료 레이블로 이동
+
+      if (retryNeeded) {
+        Logger.log(`🔁 실패한 메일이 있어 ${SOURCE_LABEL} 레이블을 유지합니다: ${thread.getFirstMessageSubject()}`);
+        continue;
+      }
+
+      // 중복 또는 제외 대상으로 정상 건너뛴 경우와 모든 전송이 성공한 경우에만 완료 처리
       thread.removeLabel(sourceLabel);
       thread.addLabel(processedLabel);
     }
@@ -240,8 +302,7 @@ function processNewEmails() {
     Logger.log("이메일 처리 완료");
     
   } catch (e) {
-    Logger.log(`❌ 오류 발생: ${e.message}`);
-    throw e;
+    Logger.log('❌ 이메일 처리 오류: 상세 내용 비공개');
   }
 }
 
@@ -375,11 +436,11 @@ function sendToLogicApp(message) {
     } else {
       return { 
         success: false, 
-        error: `HTTP ${statusCode}: ${response.getContentText().substring(0, 200)}` 
+        error: `HTTP ${statusCode} (응답 본문 비공개)`
       };
     }
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, error: '전송 예외 (상세 내용 비공개)' };
   }
 }
 
@@ -412,9 +473,9 @@ function testWebhook() {
     const webhookUrl = getWebhookUrl();
     const response = UrlFetchApp.fetch(webhookUrl, options);
     Logger.log(`Status: ${response.getResponseCode()}`);
-    Logger.log(`Response: ${response.getContentText()}`);
+    Logger.log('Response body: 비공개');
   } catch (e) {
-    Logger.log(`Error: ${e.message}`);
+    Logger.log('Error: 전송 예외 (상세 내용 비공개)');
   }
 }
 

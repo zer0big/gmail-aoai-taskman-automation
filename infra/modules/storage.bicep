@@ -93,12 +93,8 @@ output storageAccountName string = storageAccount.name
 output storageAccountId string = storageAccount.id
 
 @description('Storage Account Primary Key (Managed Identity 전환 전까지 사용)')
-#disable-next-line outputs-should-not-contain-secrets
+@secure()
 output storageAccountKey string = storageAccount.listKeys().keys[0].value
-
-@description('Storage Account 연결 문자열')
-#disable-next-line outputs-should-not-contain-secrets
-output storageConnectionString string = 'DefaultEndpointsProtocol=https;AccountName=${storageAccount.name};AccountKey=${storageAccount.listKeys().keys[0].value};EndpointSuffix=core.windows.net'
 
 @description('Table Service Endpoint')
 output tableEndpoint string = storageAccount.properties.primaryEndpoints.table

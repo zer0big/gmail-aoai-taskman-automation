@@ -5,6 +5,34 @@
 
 ---
 
+## [2.9.1] - 2026-11-21 (운영 HTTP 콜백 분리 및 이전 경로 차단)
+
+### 운영 변경
+- Standard Logic App `email2ado-logic-prod`에서 `Email2ADO-HTTP-Final-20261121`만 활성화하고, 이전 `Email2ADO-HTTP` 및 중간 `Email2ADO-HTTP-Rotated-20261121`은 비활성화
+- Apps Script의 `WEBHOOK_URL`을 최종 워크플로 콜백으로 전환한 뒤 저장값과 Azure 측 값을 비공개로 대조
+- 기존 Teams Power Automate 플로 두 개 삭제; `Email2ADO-Notification-Rotated-Final-20261121`만 활성화
+- 최종 워크플로에서 중복 요청 HTTP 200 및 합성 요청으로 ADO Issue #898·Teams 전송 확인; 이전 두 워크플로의 콜백은 HTTP 409, 최종 콜백은 HTTP 200
+- [워크플로 정의 원본](../src/Email2ADO-Workflow/Email2ADO-HTTP/workflow.json)은 최종 워크플로에 복사해 사용했지만, 저장소 폴더명은 실제 운영 워크플로 이름과 다름. 전체 ZIP/Bicep 재배포는 현장 앱 설정을 덮어쓸 수 있으므로 금지
+
+### 남은 확인
+- 최종 전환 **이후** 실제 Gmail 수신 → Apps Script 자동 폴링 → ADO Issue → Teams 카드 경로는 별도 검증 필요. 기존 Issue #894는 전환 전 Gmail 실물 E2E 결과
+- 저장소의 Apps Script 코드와 원격 편집기 코드의 완전한 동기화는 확인하지 않았으므로 코드 재배포 전에 비교 필요
+
+---
+
+## [2.9.0] - 2026-11-21 (Gmail 확인 흐름 및 실패 재시도 현행화)
+
+### 변경됨 (Changed)
+- `scripts/gmail-trigger.gs` v1.6.1: HTTP 전송 실패/예외 시 `Email2ADO` 원본 라벨을 유지해 다음 폴링에서 재시도; 민감한 URL·응답 본문·예외 메시지 로그 출력 방지
+- 정상 처리 후 Gmail 메시지를 자동으로 읽음 처리하지 않도록 변경
+- README 및 Gmail 연동/아키텍처/문제 해결/제외 목록 문서를 5분 폴링, Teams 알림, 원문 확인 경로에 맞게 현행화
+
+### 당시 미확인 사항 (2.9.1에서 일부 해소)
+- 저장소 스크립트와 Apps Script 원격 편집기 코드의 완전한 동기화는 아직 미확인
+- 5분 트리거 실행과 실제 Gmail 테스트 메일 → ADO Issue #894 → Teams 카드 처리는 확인했지만, 최종 워크플로 교체 후 동일한 Gmail 실물 경로는 아직 미확인
+
+---
+
 ## [2.8.0] - 2026-02-22 (PIM digest + 중복 방지 + 필터 확장)
 
 ### 🎯 목표 달성

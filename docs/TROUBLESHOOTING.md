@@ -2,6 +2,8 @@
 
 Email2ADO 시스템 운영 중 발생할 수 있는 문제와 해결 방법을 정리합니다.
 
+> **2026-11-21 운영 현황:** 구독 `3864b016-4594-40ad-a96b-4a08ac96b537`의 `rg-zb-taskman`에 Standard Logic App `email2ado-logic-prod`가 있습니다. `Email2ADO-HTTP-Final-20261121`만 활성화되어 있고 이전 두 HTTP 워크플로는 비활성화되어 있습니다. 아래의 과거 Gmail 커넥터/AI/PAT 문제 해결 절차는 최종 운영 경로가 아닙니다. 콜백 서명은 로그·문서에 출력하지 마세요.
+
 ---
 
 ## 📋 목차
@@ -25,10 +27,10 @@ Email2ADO 시스템 운영 중 발생할 수 있는 문제와 해결 방법을 �
 **원인**: V1 커넥터가 Logic App Standard에서 `connectionRuntimeUrl` 속성을 지원하지 않음
 
 **해결책**: 
-- ✅ **Email2ADO-HTTP** 워크플로우 사용 (HTTP Trigger 방식)
+- ✅ **Email2ADO-HTTP-Final-20261121** 워크플로우 사용 (HTTP Trigger 방식)
 - ✅ **Google Apps Script**로 Gmail 모니터링 → HTTP POST 호출
 
-**현재 구성** (v2.4.0):
+**구성된 흐름** (문서/저장소 기준):
 ```
 Gmail → Filter (라벨) → Apps Script (5분 폴링) → HTTP Trigger → Logic App
 ```
@@ -46,15 +48,16 @@ Gmail → Filter (라벨) → Apps Script (5분 폴링) → HTTP Trigger → Log
 2. 트리거 설정 확인:
    - script.google.com > Triggers > `processNewEmails` (5분 주기)
 
-3. HTTP URL 확인:
-   ```javascript
-   // gmail-trigger.gs
-   const WEBHOOK_URL = "https://email2ado-logic-prod.azurewebsites.net/api/Email2ADO-HTTP/triggers/HTTP_Trigger/invoke?...";
-   ```
+3. Apps Script의 `checkWebhookUrl` 실행 기록을 확인합니다. URL은 `WEBHOOK_URL` Script Properties에서 가져오며, 로그에는 설정 여부만 표시되어야 합니다. URL 전체나 SAS 서명은 코드/문서/채팅에 복사하지 마세요.
 
 **일반적인 해결책**:
-- SAS 서명 만료: Logic App에서 URL 재생성 → Apps Script 업데이트
+- DNS 오류 또는 리소스 없음: 먼저 올바른 구독·리소스 그룹에 Logic App이 존재하는지 확인합니다. 리소스가 없으면 URL만 재생성해도 복구되지 않습니다.
+- SAS 서명 유출·만료: Logic App이 존재하는 경우 서명을 교체하고 새 콜백 URL을 Script Properties에 안전하게 저장합니다.
 - 라벨 불일치: `SOURCE_LABEL`, `PROCESSED_LABEL` 확인
+- `Email2ADO` 라벨이 남아 있는 실패 메일: HTTP 상태 코드와 Logic App 실행 기록을 확인합니다. v1.6.1은 전송 실패 시 라벨을 유지하며, 오류 본문·URL·예외 메시지는 로그에 남기지 않습니다.
+- Gmail 원문은 보이나 Teams 알림이 없음: 5분 폴링 지연을 고려하고, Apps Script 실행 결과와 Logic App 실행 상태를 각각 확인합니다. Gmail 수신 자체가 Teams 알림 성공을 의미하지 않습니다.
+
+**원문 메일을 즉시 확인하려면:** Gmail 앱의 계정 설정에서 새 메일 알림을 켜세요. 라벨 알림을 원하면 Gmail 앱의 **설정 → 계정 → 라벨 관리 → Email2ADO**에서 동기화 및 알림을 설정합니다. 단계별 안내는 [GMAIL-INTEGRATION.md](GMAIL-INTEGRATION.md)를 참조하세요.
 
 ```powershell
 # 워크플로우 상태 확인
@@ -68,14 +71,14 @@ az rest --method GET `
 **진단 방법**:
 
 ```powershell
-# 최근 실행 기록 조회
+# 최종 운영 워크플로의 최근 실행 기록 조회
 $runId = az rest --method GET `
-  --uri "https://management.azure.com/subscriptions/{subId}/resourceGroups/rg-zb-taskman/providers/Microsoft.Web/sites/email2ado-logic-prod/hostruntime/runtime/webhooks/workflow/api/management/workflows/Email2ADO-HTTP/runs?api-version=2023-01-01" `
+  --uri "https://management.azure.com/subscriptions/{subId}/resourceGroups/rg-zb-taskman/providers/Microsoft.Web/sites/email2ado-logic-prod/hostruntime/runtime/webhooks/workflow/api/management/workflows/Email2ADO-HTTP-Final-20261121/runs?api-version=2023-01-01" `
   | ConvertFrom-Json | Select-Object -ExpandProperty value | Select-Object -First 1 -ExpandProperty name
 
 # 실행 상세 조회
 az rest --method GET `
-  --uri "https://management.azure.com/subscriptions/{subId}/resourceGroups/rg-zb-taskman/providers/Microsoft.Web/sites/email2ado-logic-prod/hostruntime/runtime/webhooks/workflow/api/management/workflows/Email2ADO-HTTP/runs/$runId?api-version=2023-01-01"
+  --uri "https://management.azure.com/subscriptions/{subId}/resourceGroups/rg-zb-taskman/providers/Microsoft.Web/sites/email2ado-logic-prod/hostruntime/runtime/webhooks/workflow/api/management/workflows/Email2ADO-HTTP-Final-20261121/runs/$runId?api-version=2023-01-01"
 ```
 
 ---
@@ -148,11 +151,10 @@ az webapp auth show --name email2ado-logic-prod --resource-group rg-zb-taskman -
 # 결과: false (비활성화됨)
 ```
 
-**SAS URL 재생성 필요 시**:
-1. Azure Portal > Logic App > Workflows > Email2ADO-HTTP > Overview
-2. "Workflow URL" 재생성 클릭
-3. 새 URL을 `scripts/gmail-trigger.gs`의 `WEBHOOK_URL`에 업데이트
-4. Apps Script 재배포
+**SAS URL 교체 필요 시**:
+1. 이전 워크플로의 서명 주소는 앱 키 재생성만으로 차단되지 않을 수 있습니다. 워크플로 격리/비활성화 및 새 콜백 검증 절차를 사용하세요.
+2. 최종 콜백은 Apps Script 프로젝트의 **Script Properties**에 `WEBHOOK_URL`로 비공개 설정합니다. 스크립트 소스에 값을 넣거나 출력하지 않습니다.
+3. 이전 서명 주소가 차단되고 새 주소만 동작하는지 응답 코드로 확인합니다.
 
 ---
 
