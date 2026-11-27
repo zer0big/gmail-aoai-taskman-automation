@@ -1,6 +1,6 @@
 # Gmail 연동 가이드
 
-> **상태 (2026-11-21)**: 전환 전 Gmail 실물 E2E(Issue #894)와 최종 워크플로의 합성 E2E(Issue #898)는 확인했습니다. 최종 전환 후 Gmail 자동 수신 경로는 별도 확인이 필요합니다.
+> **상태 (2026-11-27)**: 괄호형 광고 제목 제외와 중복 제목 줄 제거를 운영 Apps Script v1.6.2에 반영해 별도 재조회했습니다. 설명 HTML 이스케이프·줄바꿈을 운영 Logic App에 반영해 재조회했고, 비광고 테스트 메일로 Gmail → 새 Issue #927 → Teams 카드 표시까지 확인했습니다. 별도 `(광고)` 실메일 1건은 처리 완료 레이블로 이동했고, 정확히 같은 제목의 Issue는 0건이며 Logic App 신규 실행은 없었습니다. Teams 카드 부재는 화면에서 직접 확인하지 않았습니다. 자세한 내용은 [운영 반영 기록](PRODUCTION-ROLLOUT.md)을 참조하세요.
 
 ---
 
@@ -15,13 +15,15 @@
 | **HTTP Trigger** | HTTP_Trigger |
 | **Logic App** | email2ado-logic-prod |
 | **운영 워크플로** | Email2ADO-HTTP-Final-20261121 (이전 Email2ADO-HTTP와 중간 교체본은 비활성화) |
-| **저장소 스크립트 버전** | v1.6.1 (실패 재시도, 자동 읽음 처리 제거, 민감한 로그 마스킹; 원격 코드 완전 일치 여부는 미확인) |
+| **운영 스크립트 버전** | v1.6.2 (기존 안전장치 유지, `(광고)` 제목 제외, 본문 첫 줄이 제목과 일치하면 제거; 저장·재조회 확인) |
 | **제외 도메인** | linkedin.com, e.linkedin.com, linkedin.mktgcenter.com |
 | **제외 발신자** | no-reply@appmail.pluralsight.com, MSSecurity-noreply@microsoft.com, pgievent@microsoft.com, no-reply@cncf.io, replyto@email.microsoft.com, email@email.microsoft.com, no-reply@linuxfoundation.org, noreply@microsoft.com, m365dev@microsoft.com |
-| **제외 제목 키워드** | [광고], Your weekly PIM digest, CONGRATULATIONS |
+| **제외 제목 키워드** | `[광고]`, `(광고)`, Your weekly PIM digest, CONGRATULATIONS (`(광고)` 운영 실메일 1건 제외 동작 확인) |
 | **중복 방지** | Gmail 메시지 ID 기반 (7일 보관) |
 
 > Gmail에 메일이 도착한 사실만으로 Work Item/Teams 알림의 성공이 보장되지는 않습니다. 최신 코드 배포 여부, 5분 트리거 실행 상태, Logic App 실행 결과를 확인해야 합니다.
+
+운영 Logic App은 본문을 HTML 특수문자 이스케이프 후 줄바꿈을 `<br/>`로 표시합니다. 입력은 `getPlainBody()`에서 가져오므로 **메일에 삽입된 이미지는 Issue에 표시되지 않습니다**. Issue #927의 설명과 사용자가 제공한 Teams 카드 화면에서 줄바꿈과 HTML 태그의 문자 표시를 확인했습니다. 기존 Issue의 설명은 자동 변경되지 않습니다. 운영에 로컬 JSON 전체를 덮어쓰지 마세요. 적용 및 검증 내역은 [운영 반영 기록](PRODUCTION-ROLLOUT.md)을 참조하세요.
 
 ## 메일을 빠르게 확인하는 사용자 흐름
 
@@ -30,7 +32,7 @@
 1. Gmail에 메일이 도착하면 Gmail 필터가 `Microsoft OR MVP` 조건에 맞는 메일에 `Email2ADO` 라벨을 붙입니다.
 2. Apps Script의 `processNewEmails` 시간 기반 트리거가 **5분 간격**으로 라벨 메일을 확인합니다. 한 번에 최대 10개 대화를 처리합니다.
 3. 제외 조건에 해당하지 않는 메일은 HTTP Trigger를 거쳐 Logic App으로 전달되고, **AI 분석 없이** Azure DevOps Issue 생성 및 Teams 채널 알림을 시도합니다.
-4. 전송이 성공하면 원본 메일의 `Email2ADO` 라벨은 `Email2ADO/Processed`로 바뀝니다. 현재 저장소 코드 기준으로는 읽음 상태를 자동 변경하지 않습니다.
+4. 전송이 성공하거나 제외 대상으로 정상 건너뛰면 원본 대화의 `Email2ADO` 라벨은 `Email2ADO/Processed`로 바뀝니다. 따라서 이 라벨만으로 Issue 생성을 단정할 수 없습니다. 현재 저장소 코드 기준으로는 읽음 상태를 자동 변경하지 않습니다.
 5. 처리 실패가 있으면 `Email2ADO` 라벨을 유지해 다음 트리거 실행에서 재시도합니다. 실행 이력과 Logic App 결과를 확인해야 실제 성공 여부를 알 수 있습니다.
 
 **즉시성 한계:** Gmail 수신부터 Apps Script가 확인하기까지 최대 약 5분의 대기 시간이 있으며, Google 트리거 지연·처리 시간·오류에 따라 더 늦어질 수 있습니다. 이 흐름은 실시간 푸시가 아닙니다.

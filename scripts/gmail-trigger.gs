@@ -4,9 +4,9 @@
  * ============================================================================
  * 
  * 목적: Gmail에서 새 이메일 수신 시 Email2ADO-HTTP Logic App 워크플로우 호출
- * 버전: 1.6.1
- * 수정일: 2026-11-21
- * 변경: 실패 시 재시도 유지, URL·응답 본문·예외 메시지 로그 노출 방지
+ * 버전: 1.6.2
+ * 수정일: 2026-11-26
+ * 변경: (광고) 제목 제외, 제목과 중복되는 본문 첫 줄 제거
  * 작성일: 2026-01-31
  * 
  * 📚 초기 설정 방법:
@@ -74,6 +74,7 @@ const EXCLUDED_SENDERS = [
  */
 const EXCLUDED_SUBJECT_KEYWORDS = [
   "[광고]",
+  "(광고)",
   "Your weekly PIM digest",
   "CONGRATULATIONS"
 ];
@@ -338,6 +339,28 @@ function isExcludedSubject(subject) {
   return EXCLUDED_SUBJECT_KEYWORDS.some(keyword => subjectLower.includes(keyword.toLowerCase()));
 }
 
+/**
+ * 제목과 완전히 같은 본문 첫 줄만 제거합니다. 다른 내용은 변경하지 않습니다.
+ * 본문 전체가 제목의 반복뿐이라면 빈 설명 대신 원래 첫 줄을 남깁니다.
+ */
+function removeRepeatedSubjectLines(subject, body) {
+  const originalBody = String(body || '');
+  const lines = originalBody.replace(/\r\n?/g, '\n').split('\n');
+  const normalizedSubject = String(subject || '').trim().replace(/\s+/g, ' ');
+  if (!normalizedSubject) return originalBody;
+
+  let first = 0;
+  while (first < lines.length && !lines[first].trim()) first++;
+  const originalFirst = first;
+  while (first < lines.length && lines[first].trim().replace(/\s+/g, ' ') === normalizedSubject) {
+    first++;
+    while (first < lines.length && !lines[first].trim()) first++;
+  }
+  if (first === originalFirst) return originalBody;
+  const remainder = lines.slice(first).join('\n').trim();
+  return remainder || originalBody;
+}
+
 // ============================================================================
 // 🔄 중복 방지
 // ============================================================================
@@ -398,7 +421,7 @@ function saveProcessedIds(entries) {
 function sendToLogicApp(message) {
   const messageId = message.getId();
   const subject = message.getSubject();
-  const body = message.getPlainBody();
+  const body = removeRepeatedSubjectLines(subject, message.getPlainBody());
   const from = message.getFrom();
   const receivedTime = message.getDate();
   

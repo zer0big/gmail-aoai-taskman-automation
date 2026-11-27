@@ -1,6 +1,6 @@
 # 📧 이메일 제외 목록 관리 가이드
 
-> **상태**: 저장소 기준 | **최종 업데이트**: 2026-11-21 | **스크립트 버전**: v1.6.1 (원격 코드 동기화 확인 필요)
+> **상태**: 운영 Apps Script v1.6.2 저장·재조회 확인 | **최종 업데이트**: 2026-11-27 | **광고 제외 운영 실메일 테스트**: `(광고)` 메일 1건 처리 완료 레이블 이동·동일 제목 Issue 0건·Logic App 신규 실행 없음 확인
 
 ---
 
@@ -9,7 +9,7 @@
 Email2ADO 시스템은 Gmail에서 수신한 이메일을 자동으로 Azure DevOps Work Item으로 생성합니다.  
 그러나 모든 이메일이 Work Item으로 생성될 필요는 없으므로, **도메인 기반**, **발신자 주소 기반**, **제목 키워드 기반** 제외 필터와 **중복 생성 방지** 로직을 통해 불필요한 자동 메일을 걸러냅니다.
 
-> 이 문서의 제외 규칙은 **Email2ADO Work Item 자동화를 건너뛰는 규칙**이며 Gmail 스팸함 분류와는 별개입니다. 예를 들어 제목 키워드 `[광고]`가 있는 메일은 Work Item으로 보내지 않지만, 그 자체로 Gmail에서 스팸 신고되지는 않습니다.
+> 이 문서의 제외 규칙은 **Email2ADO Work Item 자동화를 건너뛰는 규칙**이며 Gmail 스팸함 분류와는 별개입니다. 운영 Apps Script v1.6.2의 제목에 `[광고]` 또는 `(광고)`가 있으면 Work Item으로 보내지 않지만, 그 자체로 Gmail에서 스팸 신고되지는 않습니다. 운영 코드의 저장·재조회와 로컬 회귀 테스트를 확인했습니다. `(광고)` 실메일 1건의 처리 완료 레이블 이동, 정확히 같은 제목의 Issue 0건 및 Logic App 신규 실행 없음도 확인했습니다. 개별 제외 로그나 Teams 화면에서 카드 부재는 직접 확인하지 않았습니다. 상세 기록은 [운영 반영 기록](PRODUCTION-ROLLOUT.md)을 참조하세요.
 
 ### 필터링 순서
 
@@ -100,14 +100,16 @@ const EXCLUDED_SENDERS = [
 | # | 키워드 | 제외 사유 | 추가일 |
 |---|--------|----------|--------|
 | 1 | `[광고]` | 광고성 메일이 Work Item으로 생성됨 | 2026-02-16 |
-| 2 | `Your weekly PIM digest` | PIM digest 알림이 Work Item으로 생성됨 (테넌트 ID 노출 보안 이슈) | 2026-02-22 |
-| 3 | `CONGRATULATIONS` | 자동 갱신 알림이 Work Item으로 생성됨 | 2026-02-22 |
+| 2 | `(광고)` | 실제 수신 메일의 괄호형 광고 표기가 기존 `[광고]` 필터를 통과함 | 2026-11-26 |
+| 3 | `Your weekly PIM digest` | PIM digest 알림이 Work Item으로 생성됨 (테넌트 ID 노출 보안 이슈) | 2026-02-22 |
+| 4 | `CONGRATULATIONS` | 자동 갱신 알림이 Work Item으로 생성됨 | 2026-02-22 |
 
 **스크립트 위치**: `scripts/gmail-trigger.gs` → `EXCLUDED_SUBJECT_KEYWORDS` 상수
 
 ```javascript
 const EXCLUDED_SUBJECT_KEYWORDS = [
   "[광고]",
+  "(광고)",
   "Your weekly PIM digest",
   "CONGRATULATIONS"
 ];

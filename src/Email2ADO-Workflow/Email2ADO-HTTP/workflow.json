@@ -302,7 +302,7 @@
                 {
                   "op": "add",
                   "path": "/fields/System.Description",
-                  "value": "<h2>📧 메일 정보</h2><p>발신자: @{variables('SenderEmail')}</p><p>수신 시간: @{formatDateTime(variables('ReceivedTimeKST'), 'yyyy-MM-dd HH:mm:ss')} (KST)</p><h3>본문</h3><pre>@{replace(replace(replace(variables('Body'), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}</pre>"
+                  "value": "<h2>📧 메일 정보</h2><p>발신자: @{variables('SenderEmail')}</p><p>수신 시간: @{formatDateTime(variables('ReceivedTimeKST'), 'yyyy-MM-dd HH:mm:ss')} (KST)</p><h3>본문</h3><p>@{replace(replace(replace(replace(replace(replace(variables('Body'), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), decodeUriComponent('%0D%0A'), '<br/>'), decodeUriComponent('%0A'), '<br/>'), decodeUriComponent('%0D'), '<br/>')}</p>"
                 },
                 {
                   "op": "add",
