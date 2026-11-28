@@ -4,9 +4,9 @@
  * ============================================================================
  * 
  * 목적: Gmail에서 새 이메일 수신 시 Email2ADO-HTTP Logic App 워크플로우 호출
- * 버전: 1.6.2
- * 수정일: 2026-11-26
- * 변경: (광고) 제목 제외, 제목과 중복되는 본문 첫 줄 제거
+ * 버전: 1.6.3 (저장소 준비본; 운영 반영 여부는 별도 확인)
+ * 수정일: 2026-11-28
+ * 변경: 실행 중첩 방지, 시간/HTTP 상한, 안전한 단계 로그 및 레이블 전환 순서
  * 작성일: 2026-01-31
  * 
  * 📚 초기 설정 방법:
@@ -96,6 +96,10 @@ const PROCESSED_IDS_KEY = 'PROCESSED_MESSAGE_IDS';
  * 중복 처리 방지를 위한 최대 보관 기간 (밀리초, 7일)
  */
 const DEDUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Apps Script 실행 제한(6분) 전에 다음 주기로 안전하게 넘깁니다.
+const PROCESSING_BUDGET_MS = 4 * 60 * 1000;
+const WEBHOOK_TIMEOUT_SECONDS = 60;
 
 /**
  * Webhook URL을 Script Properties에서 가져옴
@@ -221,7 +225,19 @@ function listPromotionalEmailCandidates() {
  *       - Interval: Every 5 minutes
  */
 function processNewEmails() {
+  const startedAt = Date.now();
+  let stage = 'lock';
+  let lock;
+  let hasLock = false;
   try {
+    // 이전 실행이 지연되어 다음 5분 트리거와 겹쳐도 같은 메일을 동시에 보내지 않습니다.
+    lock = LockService.getScriptLock();
+    if (!lock.tryLock(1000)) {
+      Logger.log('처리 건너뜀: 이전 실행 진행 중');
+      return;
+    }
+    hasLock = true;
+    stage = 'source-label';
     // 소스 레이블 확인/생성
     let sourceLabel = GmailApp.getUserLabelByName(SOURCE_LABEL);
     if (!sourceLabel) {
@@ -230,6 +246,7 @@ function processNewEmails() {
     }
     
     // 처리 완료 레이블 확인/생성
+    stage = 'processed-label';
     let processedLabel = GmailApp.getUserLabelByName(PROCESSED_LABEL);
     if (!processedLabel) {
       processedLabel = GmailApp.createLabel(PROCESSED_LABEL);
@@ -237,6 +254,7 @@ function processNewEmails() {
     }
     
     // 소스 레이블의 스레드 가져오기
+    stage = 'list-threads';
     const threads = sourceLabel.getThreads(0, 10); // 최대 10개씩 처리
     
     if (threads.length === 0) {
@@ -246,64 +264,87 @@ function processNewEmails() {
     
     Logger.log(`처리할 이메일 스레드: ${threads.length}개`);
     
-    for (const thread of threads) {
+    for (let threadIndex = 0; threadIndex < threads.length; threadIndex++) {
+      if (Date.now() - startedAt >= PROCESSING_BUDGET_MS) {
+        Logger.log('처리 시간 예산 도달: 남은 대화는 다음 실행에서 재시도');
+        return;
+      }
+      const thread = threads[threadIndex];
+      stage = 'list-messages';
       const messages = thread.getMessages();
       let retryNeeded = false;
       
-      for (const message of messages) {
+      for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+        if (Date.now() - startedAt >= PROCESSING_BUDGET_MS) {
+          Logger.log('처리 시간 예산 도달: 현재 대화의 원본 레이블 유지');
+          return;
+        }
+        const message = messages[messageIndex];
+        stage = 'dedup-check';
         // 이미 읽은 메시지는 건너뛰기 (선택적)
         // if (message.isRead()) continue;
         
         // 중복 처리 방지 체크
         const msgId = message.getId();
         if (isAlreadyProcessed(msgId)) {
-          Logger.log('⏭️ 중복 메시지 건너뛰기: ' + message.getSubject() + ' (id: ' + msgId + ')');
+          Logger.log(`중복 메시지 건너뛰기: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1}`);
           continue;
         }
         
         // 제외 발신자 필터링 (도메인 + 주소)
+        stage = 'filter-sender';
         const sender = message.getFrom();
         if (isExcludedSender(sender)) {
-          Logger.log('⏭️ 제외 발신자 건너뛰기: ' + message.getSubject() + ' (from: ' + sender + ')');
+          Logger.log(`제외 발신자 건너뛰기: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1}`);
           continue;
         }
         
         // 제외 제목 키워드 필터링
+        stage = 'filter-subject';
         const subject = message.getSubject();
         if (isExcludedSubject(subject)) {
-          Logger.log('⏭️ 제외 제목 건너뛰기: ' + subject + ' (from: ' + sender + ')');
+          Logger.log(`제외 제목 건너뛰기: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1}`);
           continue;
         }
         try {
+          stage = 'send-webhook';
+          Logger.log(`전송 시작: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1}`);
           const result = sendToLogicApp(message);
           
           if (result.success) {
-            Logger.log(`✅ 처리 성공: ${message.getSubject()}`);
-            markAsProcessed(message.getId());
+            stage = 'save-dedup';
+            markAsProcessed(msgId);
+            Logger.log(`전송 완료: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1}`);
           } else {
-            Logger.log(`❌ 처리 실패: ${message.getSubject()} - ${result.error}`);
+            Logger.log(`전송 실패: 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1} - ${result.error}`);
             retryNeeded = true;
           }
         } catch (e) {
-          Logger.log(`❌ 예외 발생: ${message.getSubject()} - 상세 내용 비공개`);
+          Logger.log(`처리 예외: ${stage}, 대화 ${threadIndex + 1}, 메시지 ${messageIndex + 1} (상세 비공개)`);
           retryNeeded = true;
         }
       }
 
       if (retryNeeded) {
-        Logger.log(`🔁 실패한 메일이 있어 ${SOURCE_LABEL} 레이블을 유지합니다: ${thread.getFirstMessageSubject()}`);
+        Logger.log(`실패한 메일이 있어 원본 레이블 유지: 대화 ${threadIndex + 1}`);
         continue;
       }
 
       // 중복 또는 제외 대상으로 정상 건너뛴 경우와 모든 전송이 성공한 경우에만 완료 처리
-      thread.removeLabel(sourceLabel);
+      stage = 'add-processed-label';
       thread.addLabel(processedLabel);
+      stage = 'remove-source-label';
+      thread.removeLabel(sourceLabel);
     }
     
     Logger.log("이메일 처리 완료");
     
   } catch (e) {
-    Logger.log('❌ 이메일 처리 오류: 상세 내용 비공개');
+    Logger.log(`이메일 처리 오류: ${stage} (상세 비공개)`);
+    // 실패를 '완료됨'으로 표시하지 않고 트리거 알림에서 안전한 단계명만 확인합니다.
+    throw new Error(`Email2ADO 처리 중단: ${stage} (상세 비공개)`);
+  } finally {
+    if (hasLock) lock.releaseLock();
   }
 }
 
@@ -399,7 +440,7 @@ function getProcessedIds() {
     const cutoff = Date.now() - DEDUP_RETENTION_MS;
     return entries.filter(e => e.ts > cutoff);
   } catch (e) {
-    Logger.log('⚠️ 처리 ID 파싱 오류, 초기화: ' + e.message);
+    Logger.log('처리 ID 파싱 오류, 초기화 (상세 비공개)');
     return [];
   }
 }
@@ -444,6 +485,7 @@ function sendToLogicApp(message) {
     contentType: "application/json",
     payload: JSON.stringify(payload),
     muteHttpExceptions: true,
+    timeoutSeconds: WEBHOOK_TIMEOUT_SECONDS,
     headers: {
       "User-Agent": "Gmail-AppsScript/1.0"
     }
